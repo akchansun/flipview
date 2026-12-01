@@ -1,7 +1,6 @@
 import AppKit
 import CoreImage
 import ImageIO
-import PDFKit
 import UniformTypeIdentifiers
 import Vision
 
@@ -211,38 +210,34 @@ enum ImageEditing {
         }
     }
 
-    /// Same print panel as Preview: one PDF page, scaled to fit the paper.
-    /// An `NSView` job leaves the system panel on “Select pages from the sidebar”
-    /// and does not reflow when paper size or orientation changes.
+    /// Print sheet matches Preview: system panel plus the Preview section
+    /// (auto rotate, scale to fit / fill paper, copies per page). One image has
+    /// no thumbnail sidebar, so the “Select pages from the sidebar” row is omitted.
     @MainActor
     static func printImage(_ image: NSImage, jobTitle: String) {
-        let pixels = ImageLoader.pixelSize(of: image)
-        guard pixels.width > 1, pixels.height > 1, let cg = ImageLoader.cgImage(from: image) else { return }
-        // 1 pixel = 1 point (72 dpi), which is Preview’s fallback when a file has no DPI.
-        // Scale-to-fit then fills the selected paper, and 100% stays the pixel size.
-        let printImage = NSImage(cgImage: cg, size: NSSize(width: pixels.width, height: pixels.height))
-        guard let page = PDFPage(image: printImage) else { return }
-
-        let document = PDFDocument()
-        document.insert(page, at: 0)
-
+        let accessory = PreviewStylePrintAccessory()
+        let view = PreviewStylePrintView(image: image, accessory: accessory)
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
-        info.horizontalPagination = .fit
-        info.verticalPagination = .fit
+        info.horizontalPagination = .clip
+        info.verticalPagination = .clip
         info.isHorizontallyCentered = true
         info.isVerticallyCentered = true
         info.leftMargin = 0
         info.rightMargin = 0
         info.topMargin = 0
         info.bottomMargin = 0
+        let pixels = ImageLoader.pixelSize(of: image)
         info.orientation = pixels.width >= pixels.height ? .landscape : .portrait
+        view.frame = NSRect(origin: .zero, size: info.paperSize)
 
-        guard let operation = document.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else {
-            return
-        }
+        let operation = NSPrintOperation(view: view, printInfo: info)
         operation.jobTitle = jobTitle
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
+        var options = operation.printPanel.options
+        options.remove(.showsPrintSelection)
+        operation.printPanel.options = options
+        operation.printPanel.addAccessoryController(accessory)
         operation.run()
     }
 
@@ -432,6 +427,257 @@ enum ImageEditing {
             }
         }
         return nil
+    }
+}
+
+/// Preview’s print-panel section: Auto Rotate, Scale to Fit, copies per page.
+final class PreviewStylePrintAccessory: NSViewController {
+    @objc dynamic var autoRotate = true
+    @objc dynamic var scaleToFit = true
+    @objc dynamic var fillPaper = false
+    @objc dynamic var scalePercent = 100.0
+    @objc dynamic var copiesPerPage = 1
+
+    private let entireButton = NSButton()
+    private let fillButton = NSButton()
+    private let percentField = NSTextField()
+    private let percentLabel = NSTextField(labelWithString: "%")
+    private let scaleCaption = NSTextField(labelWithString: "")
+
+    private var chinese: Bool { LanguageManager.shared.resolved == .chineseSimplified }
+
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        title = chinese ? "预览" : "Preview"
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        let rotate = NSButton(checkboxWithTitle: chinese ? "自动旋转" : "Auto Rotate", target: self, action: #selector(toggleRotate(_:)))
+        rotate.state = .on
+
+        let fit = NSButton(checkboxWithTitle: chinese ? "缩放以适合" : "Scale to Fit", target: self, action: #selector(toggleFit(_:)))
+        fit.state = .on
+
+        entireButton.setButtonType(.radio)
+        entireButton.title = chinese ? "打印整个图像" : "Print Entire Image"
+        entireButton.state = .on
+        entireButton.target = self
+        entireButton.action = #selector(chooseMode(_:))
+        entireButton.tag = 0
+
+        fillButton.setButtonType(.radio)
+        fillButton.title = chinese ? "充满整页" : "Fill Entire Paper"
+        fillButton.target = self
+        fillButton.action = #selector(chooseMode(_:))
+        fillButton.tag = 1
+
+        scaleCaption.stringValue = chinese ? "缩放" : "Scale"
+        percentField.stringValue = "100"
+        percentField.target = self
+        percentField.action = #selector(percentChanged(_:))
+        percentField.isEditable = true
+        percentField.alignment = .right
+        percentField.formatter = {
+            let formatter = NumberFormatter()
+            formatter.minimum = 1
+            formatter.maximum = 1000
+            formatter.allowsFloats = false
+            return formatter
+        }()
+        percentField.widthAnchor.constraint(equalToConstant: 56).isActive = true
+
+        let scaleRow = NSStackView(views: [scaleCaption, percentField, percentLabel])
+        scaleRow.orientation = .horizontal
+        scaleRow.spacing = 6
+
+        let copiesPopup = NSPopUpButton()
+        for count in [1, 2, 4, 6, 9, 16] {
+            copiesPopup.addItem(withTitle: "\(count)")
+        }
+        copiesPopup.target = self
+        copiesPopup.action = #selector(copiesChanged(_:))
+        let copiesCaption = NSTextField(labelWithString: chinese ? "每页份数" : "Copies per Page")
+        let copiesRow = NSStackView(views: [copiesCaption, copiesPopup])
+        copiesRow.orientation = .horizontal
+        copiesRow.spacing = 8
+
+        let stack = NSStackView(views: [rotate, fit, entireButton, fillButton, scaleRow, copiesRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        entireButton.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 18).isActive = true
+        fillButton.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 18).isActive = true
+
+        let container = NSView()
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
+            container.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
+        ])
+        view = container
+        updateEnabledState()
+    }
+
+    override func keyPathsForValuesAffectingPreview() -> Set<String> {
+        ["autoRotate", "scaleToFit", "fillPaper", "scalePercent", "copiesPerPage"]
+    }
+
+    override func localizedSummaryItems() -> [[NSPrintPanel.AccessorySummaryKey: String]] {
+        let description: String
+        if scaleToFit {
+            description = fillPaper
+                ? (chinese ? "充满整页" : "Fill Entire Paper")
+                : (chinese ? "打印整个图像" : "Print Entire Image")
+        } else {
+            description = "\(Int(scalePercent))%"
+        }
+        return [[
+            .itemName: chinese ? "缩放" : "Scale",
+            .itemDescription: description,
+        ]]
+    }
+
+    @objc private func toggleRotate(_ sender: NSButton) {
+        autoRotate = sender.state == .on
+    }
+
+    @objc private func toggleFit(_ sender: NSButton) {
+        scaleToFit = sender.state == .on
+        updateEnabledState()
+    }
+
+    @objc private func chooseMode(_ sender: NSButton) {
+        fillPaper = sender.tag == 1
+        entireButton.state = fillPaper ? .off : .on
+        fillButton.state = fillPaper ? .on : .off
+    }
+
+    @objc private func percentChanged(_ sender: NSTextField) {
+        scalePercent = sender.doubleValue > 0 ? sender.doubleValue : 100
+    }
+
+    @objc private func copiesChanged(_ sender: NSPopUpButton) {
+        copiesPerPage = Int(sender.titleOfSelectedItem ?? "1") ?? 1
+    }
+
+    private func updateEnabledState() {
+        entireButton.isEnabled = scaleToFit
+        fillButton.isEnabled = scaleToFit
+        percentField.isEnabled = !scaleToFit
+        scaleCaption.textColor = scaleToFit ? .disabledControlTextColor : .labelColor
+    }
+}
+
+/// One sheet. Scaling follows the Preview accessory so the left preview updates with it.
+final class PreviewStylePrintView: NSView {
+    let image: NSImage
+    let accessory: PreviewStylePrintAccessory
+
+    init(image: NSImage, accessory: PreviewStylePrintAccessory) {
+        self.image = image
+        self.accessory = accessory
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isOpaque: Bool { true }
+
+    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        range.pointee = NSRange(location: 1, length: 1)
+        return true
+    }
+
+    override func rectForPage(_ page: Int) -> NSRect { bounds }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+        let count = max(1, accessory.copiesPerPage)
+        for cell in Self.cells(in: bounds, count: count) {
+            drawImage(in: cell)
+        }
+    }
+
+    private func drawImage(in cell: NSRect) {
+        let pixels = ImageLoader.pixelSize(of: image)
+        let pixelSize = NSSize(width: max(pixels.width, 1), height: max(pixels.height, 1))
+        let imageLandscape = pixelSize.width >= pixelSize.height
+        let cellLandscape = cell.width >= cell.height
+        let rotate = accessory.autoRotate && imageLandscape != cellLandscape
+        let fitting = rotate
+            ? NSSize(width: pixelSize.height, height: pixelSize.width)
+            : pixelSize
+
+        let dest: NSRect
+        if accessory.scaleToFit {
+            let scale = accessory.fillPaper
+                ? max(cell.width / fitting.width, cell.height / fitting.height)
+                : min(cell.width / fitting.width, cell.height / fitting.height)
+            let size = NSSize(width: fitting.width * scale, height: fitting.height * scale)
+            dest = NSRect(
+                x: cell.midX - size.width / 2,
+                y: cell.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+        } else {
+            let factor = max(accessory.scalePercent, 1) / 100
+            let drawn = NSSize(width: pixelSize.width * factor, height: pixelSize.height * factor)
+            let size = rotate ? NSSize(width: drawn.height, height: drawn.width) : drawn
+            dest = NSRect(
+                x: cell.midX - size.width / 2,
+                y: cell.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+        }
+
+        NSGraphicsContext.current?.saveGraphicsState()
+        NSBezierPath(rect: cell).addClip()
+        if rotate {
+            let transform = NSAffineTransform()
+            transform.translateX(by: dest.midX, yBy: dest.midY)
+            transform.rotate(byDegrees: 90)
+            transform.concat()
+            let rotated = NSRect(x: -dest.height / 2, y: -dest.width / 2, width: dest.height, height: dest.width)
+            image.draw(in: rotated, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        } else {
+            image.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        }
+        NSGraphicsContext.current?.restoreGraphicsState()
+    }
+
+    private static func cells(in paper: NSRect, count: Int) -> [NSRect] {
+        let (columns, rows): (Int, Int) = switch count {
+        case 2: (2, 1)
+        case 4: (2, 2)
+        case 6: (3, 2)
+        case 9: (3, 3)
+        case 16: (4, 4)
+        default: (1, 1)
+        }
+        let cellWidth = paper.width / CGFloat(columns)
+        let cellHeight = paper.height / CGFloat(rows)
+        var rects: [NSRect] = []
+        for index in 0..<min(count, columns * rows) {
+            let column = index % columns
+            let row = index / columns
+            let cell = NSRect(
+                x: paper.minX + CGFloat(column) * cellWidth,
+                y: paper.maxY - CGFloat(row + 1) * cellHeight,
+                width: cellWidth,
+                height: cellHeight
+            )
+            rects.append(cell.insetBy(dx: min(6, cellWidth / 20), dy: min(6, cellHeight / 20)))
+        }
+        return rects
     }
 }
 

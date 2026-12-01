@@ -20,7 +20,7 @@ jobs:
           # Distinct bundle id so Launch Services does not open an older Flip
           # that shares app.flipview.viewer. Version stays 0.6.16 (31).
           DERIVED_DATA_PATH="$PWD/.build/derived" \
-          OUTPUT_ZIP="$PWD/Flip-0.6.16-print-preview-2-macos-universal.zip" \
+          OUTPUT_ZIP="$PWD/Flip-0.6.16-print-preview-3-macos-universal.zip" \
           xcodebuild -project SimpleImageViewer.xcodeproj -scheme SimpleImageViewer \
             -configuration Release -destination 'generic/platform=macOS' \
             ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
@@ -38,7 +38,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST"
           ditto -c -k --keepParent "$APP" \
-            "$PWD/Flip-0.6.16-print-preview-2-macos-universal.zip"
+            "$PWD/Flip-0.6.16-print-preview-3-macos-universal.zip"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -53,11 +53,9 @@ jobs:
           set -euo pipefail
           zip="$(echo Flip-*.zip)"
           notes="$(cat <<EOF
-          试用包：在 0.6.16（构建号 31）上改了打印。关于窗口应显示 Version 0.6.16 (31)。程序名是「Flip 打印试用」，不会启动电脑里原来的 Flip。
+          试用包：0.6.16（构建号 31）。程序名是「Flip 打印试用」。
 
-          解压后打开「Flip 打印试用」。第一次若被拦截：按住 Control 点它，选「打开」。
-
-          打开一张图，按 ⌘P。打印机下面不应再出现 “Select pages from the sidebar”。改纸张大小后，左边预览应重新铺满。
+          打印面板里应有一组「预览」：自动旋转、缩放以适合、打印整个图像 / 充满整页、每页份数。不再出现 “Select pages from the sidebar”。
           EOF
           )"
           if gh release view print-preview-test >/dev/null 2>&1; then
