@@ -431,7 +431,7 @@ enum ImageEditing {
 }
 
 /// Preview’s print-panel section: Auto Rotate, Scale to Fit, copies per page.
-final class PreviewStylePrintAccessory: NSViewController {
+final class PreviewStylePrintAccessory: NSViewController, NSPrintPanelAccessorizing {
     @objc dynamic var autoRotate = true
     @objc dynamic var scaleToFit = true
     @objc dynamic var fillPaper = false
@@ -524,11 +524,11 @@ final class PreviewStylePrintAccessory: NSViewController {
         updateEnabledState()
     }
 
-    override func keyPathsForValuesAffectingPreview() -> Set<String> {
+    func keyPathsForValuesAffectingPreview() -> Set<String> {
         ["autoRotate", "scaleToFit", "fillPaper", "scalePercent", "copiesPerPage"]
     }
 
-    override func localizedSummaryItems() -> [[NSPrintPanel.AccessorySummaryKey: String]] {
+    func localizedSummaryItems() -> [[NSPrintPanel.AccessorySummaryKey: String]] {
         let description: String
         if scaleToFit {
             description = fillPaper
