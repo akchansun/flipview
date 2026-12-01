@@ -1,0 +1,52 @@
+name: macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/preview-print-panel-8e94
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package Flip.app
+        run: bash scripts/package_macos.sh 0.6.16-print-preview
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flip-macos
+          path: Flip-*.zip
+          if-no-files-found: error
+
+      - name: Publish test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zip="$(echo Flip-*.zip)"
+          notes="$(cat <<EOF
+          试用包：打印改为和系统「预览」一样的面板。
+
+          解压后打开里面的 Flip.app（不要覆盖「应用程序」里正在用的那一份）。第一次若被拦截：按住 Control 点 Flip.app，选「打开」。
+
+          打开一张图，按 ⌘P。打印机下面不应再出现 “Select pages from the sidebar”。改纸张大小后，左边预览应重新铺满。
+          EOF
+          )"
+          if gh release view print-preview-test >/dev/null 2>&1; then
+            gh release upload print-preview-test "$zip" --clobber
+          else
+            gh release create print-preview-test \
+              --target "${GITHUB_SHA}" \
+              --title "Flip 打印界面试用" \
+              --latest=false \
+              --prerelease \
+              --notes "$notes" \
+              "$zip"
+          fi
+          gh release view print-preview-test --json url,assets --jq '{url,assets:[.assets[].name]}'
