@@ -20,7 +20,7 @@ jobs:
           # Distinct bundle id so Launch Services does not open an older Flip
           # that shares app.flipview.viewer. Version stays 0.6.16 (31).
           DERIVED_DATA_PATH="$PWD/.build/derived" \
-          OUTPUT_ZIP="$PWD/Flip-0.6.16-print-preview-3-macos-universal.zip" \
+          OUTPUT_ZIP="$PWD/Flip-0.6.16-print-preview-4-macos-universal.zip" \
           xcodebuild -project SimpleImageViewer.xcodeproj -scheme SimpleImageViewer \
             -configuration Release -destination 'generic/platform=macOS' \
             ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
@@ -38,7 +38,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST"
           ditto -c -k --keepParent "$APP" \
-            "$PWD/Flip-0.6.16-print-preview-3-macos-universal.zip"
+            "$PWD/Flip-0.6.16-print-preview-4-macos-universal.zip"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -55,7 +55,7 @@ jobs:
           notes="$(cat <<EOF
           试用包：0.6.16（构建号 31）。程序名是「Flip 打印试用」。
 
-          打印面板里应有一组「预览」：自动旋转、缩放以适合、打印整个图像 / 充满整页、每页份数。不再出现 “Select pages from the sidebar”。
+          打印面板应为中文。展开「预览」后，自动旋转、缩放以适合、打印整个图像、充满整页、每页份数各自占一行，不再叠在一起。
           EOF
           )"
           if gh release view print-preview-test >/dev/null 2>&1; then

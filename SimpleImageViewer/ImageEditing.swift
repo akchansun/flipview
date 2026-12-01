@@ -454,9 +454,17 @@ final class PreviewStylePrintAccessory: NSViewController, NSPrintPanelAccessoriz
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
+        // The print panel sizes this section from the view's frame, not Auto Layout.
+        // A zero frame piles every control on the same line.
+        let width: CGFloat = 360
+        let rowHeight: CGFloat = 24
+        let gap: CGFloat = 8
+        let rows = 6
+        let height = gap + CGFloat(rows) * (rowHeight + gap)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
         let rotate = NSButton(checkboxWithTitle: chinese ? "自动旋转" : "Auto Rotate", target: self, action: #selector(toggleRotate(_:)))
         rotate.state = .on
-
         let fit = NSButton(checkboxWithTitle: chinese ? "缩放以适合" : "Scale to Fit", target: self, action: #selector(toggleFit(_:)))
         fit.state = .on
 
@@ -474,23 +482,19 @@ final class PreviewStylePrintAccessory: NSViewController, NSPrintPanelAccessoriz
         fillButton.tag = 1
 
         scaleCaption.stringValue = chinese ? "缩放" : "Scale"
+        scaleCaption.isBezeled = false
+        scaleCaption.drawsBackground = false
+        scaleCaption.isEditable = false
         percentField.stringValue = "100"
         percentField.target = self
         percentField.action = #selector(percentChanged(_:))
         percentField.isEditable = true
         percentField.alignment = .right
-        percentField.formatter = {
-            let formatter = NumberFormatter()
-            formatter.minimum = 1
-            formatter.maximum = 1000
-            formatter.allowsFloats = false
-            return formatter
-        }()
-        percentField.widthAnchor.constraint(equalToConstant: 56).isActive = true
-
-        let scaleRow = NSStackView(views: [scaleCaption, percentField, percentLabel])
-        scaleRow.orientation = .horizontal
-        scaleRow.spacing = 6
+        let formatter = NumberFormatter()
+        formatter.minimum = 1
+        formatter.maximum = 1000
+        formatter.allowsFloats = false
+        percentField.formatter = formatter
 
         let copiesPopup = NSPopUpButton()
         for count in [1, 2, 4, 6, 9, 16] {
@@ -499,28 +503,38 @@ final class PreviewStylePrintAccessory: NSViewController, NSPrintPanelAccessoriz
         copiesPopup.target = self
         copiesPopup.action = #selector(copiesChanged(_:))
         let copiesCaption = NSTextField(labelWithString: chinese ? "每页份数" : "Copies per Page")
-        let copiesRow = NSStackView(views: [copiesCaption, copiesPopup])
-        copiesRow.orientation = .horizontal
-        copiesRow.spacing = 8
 
-        let stack = NSStackView(views: [rotate, fit, entireButton, fillButton, scaleRow, copiesRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        entireButton.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 18).isActive = true
-        fillButton.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 18).isActive = true
+        var y = height - gap - rowHeight
+        func row(_ item: NSView, x: CGFloat, itemWidth: CGFloat) {
+            item.frame = NSRect(x: x, y: y, width: itemWidth, height: rowHeight)
+            item.autoresizingMask = [.maxXMargin, .minYMargin]
+            container.addSubview(item)
+        }
+        func nextRow() { y -= rowHeight + gap }
 
-        let container = NSView()
-        container.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
-            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
-            container.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
-        ])
+        row(rotate, x: 8, itemWidth: width - 16)
+        nextRow()
+        row(fit, x: 8, itemWidth: width - 16)
+        nextRow()
+        row(entireButton, x: 28, itemWidth: width - 36)
+        nextRow()
+        row(fillButton, x: 28, itemWidth: width - 36)
+        nextRow()
+        row(scaleCaption, x: 8, itemWidth: 48)
+        percentField.frame = NSRect(x: 64, y: y, width: 64, height: rowHeight)
+        percentField.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(percentField)
+        percentLabel.frame = NSRect(x: 132, y: y, width: 24, height: rowHeight)
+        percentLabel.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(percentLabel)
+        nextRow()
+        row(copiesCaption, x: 8, itemWidth: 88)
+        copiesPopup.frame = NSRect(x: 100, y: y, width: 72, height: rowHeight)
+        copiesPopup.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(copiesPopup)
+
         view = container
+        preferredContentSize = container.frame.size
         updateEnabledState()
     }
 
