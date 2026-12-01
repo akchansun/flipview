@@ -26,8 +26,8 @@ fi
 stamp="$(date +%Y%m%d%H%M%S)"
 mkdir -p "${ROOT}/download"
 
-zip_name="Flip-0.6.16-macos-universal.zip"
-zip_url="https://github.com/akchansun/flipview/releases/download/v0.6.16/${zip_name}"
+zip_name="Flip-0.6.17-macos-universal.zip"
+zip_url="https://github.com/akchansun/flipview/releases/download/v0.6.17/${zip_name}"
 zip_local="${ROOT}/download/${zip_name}"
 if [[ ! -f "${zip_local}" ]]; then
   curl -fsSL -o "${zip_local}" "${zip_url}"
@@ -74,11 +74,11 @@ linux_name="$3"
 win_name="$4"
 ls -l "$dest/index.html" "$dest/version.json" "$dest/download.php" \
   "$dest/download/$zip_name" "$dest/download/$linux_name" "$dest/download/$win_name"
-grep -o 'macOS 版（0.6.16）' "$dest/index.html"
+grep -o 'macOS 版（0.6.17）' "$dest/index.html"
 grep -F 'flip-linux-1.3.0-amd64.tar.gz' "$dest/index.html"
 grep -F 'Flip-1.3.0-windows-x64.zip' "$dest/index.html"
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); print(d["macos"]["version"], d["linux"]["version"], d["windows"]["version"])' "$dest/version.json"
-grep -F '0.6.16' "$dest/download.php"
+grep -F '0.6.17' "$dest/download.php"
 REMOTE
 
 echo "deployed ${DEST} on ${HOST}"

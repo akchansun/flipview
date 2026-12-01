@@ -1,14 +1,14 @@
 <?php
 declare(strict_types=1);
 
-$version = '0.6.16';
+$version = '0.6.17';
 $file = 'Flip-' . $version . '-macos-universal.zip';
 $local = __DIR__ . '/download/' . $file;
 $github = 'https://github.com/akchansun/flipview/releases/download/v' . $version . '/' . $file;
 $src = strtolower(trim((string) ($_GET['src'] ?? '')));
 
 if ($src === 'gitee' || $src === 'github') {
-    // Gitee has no 0.6.16 zip yet; both mirrors go to GitHub so users do not get 0.4.8.
+    // Gitee has no 0.6.17 zip yet; both mirrors go to GitHub so users do not get an older build.
     header('Location: ' . $github, true, 302);
     header('Cache-Control: no-store');
     exit;
