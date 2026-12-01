@@ -1,21 +1,45 @@
 import AppKit
+import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
 
-/// Lossless 90° rotate / flip ops. Replay on a full-resolution decode when saving
+/// Geometric / color ops. Replay on a full-resolution decode when saving
 /// so the on-screen display-sized bitmap is never written back to disk.
 enum ImageOp: Equatable {
     case rotateLeft
     case rotateRight
     case flipHorizontal
     case flipVertical
+    /// Normalized crop in image space, origin bottom-left, 0…1.
+    case crop(CGRect)
+    case color(ColorAdjust)
+    case resize(width: Int, height: Int)
+    case removeBackground
 
     var swapsDimensions: Bool {
         switch self {
-        case .rotateLeft, .rotateRight: return true
-        case .flipHorizontal, .flipVertical: return false
+        case .rotateLeft, .rotateRight, .crop, .resize: return true
+        case .flipHorizontal, .flipVertical, .color, .removeBackground: return false
         }
     }
+}
+
+/// Preview-style Adjust Color. Identity values leave the image unchanged.
+struct ColorAdjust: Equatable {
+    var exposure: Double = 0
+    var contrast: Double = 1
+    var brightness: Double = 0
+    var saturation: Double = 1
+    var highlights: Double = 1
+    var shadows: Double = 0
+    var temperature: Double = 0
+    var tint: Double = 0
+    var sepia: Double = 0
+    var sharpness: Double = 0
+    var autoLevels: Bool = false
+
+    var isIdentity: Bool { self == ColorAdjust() }
 }
 
 enum ImageEditError: Error {
@@ -47,13 +71,26 @@ enum ImageEditing {
     }
 
     static func apply(_ op: ImageOp, to image: CGImage) -> CGImage? {
+        switch op {
+        case .color(let adjust):
+            return applyColor(adjust, to: image)
+        case .crop(let frac):
+            return applyCrop(frac, to: image)
+        case .resize(let width, let height):
+            return applyResize(to: image, width: width, height: height)
+        case .removeBackground:
+            return applyRemoveBackground(to: image) ?? image
+        case .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical:
+            break
+        }
+
         let width = image.width
         let height = image.height
         let canvas: (width: Int, height: Int)
         switch op {
         case .rotateLeft, .rotateRight:
             canvas = (height, width)
-        case .flipHorizontal, .flipVertical:
+        default:
             canvas = (width, height)
         }
 
@@ -75,6 +112,8 @@ enum ImageEditing {
         case .flipVertical:
             ctx.translateBy(x: 0, y: CGFloat(height))
             ctx.scaleBy(x: 1, y: -1)
+        case .crop, .color, .resize, .removeBackground:
+            break
         }
 
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -171,28 +210,203 @@ enum ImageEditing {
         }
     }
 
+    /// Print sheet matches Preview: system panel plus the Preview section
+    /// (auto rotate, scale to fit / fill paper, copies per page). One image has
+    /// no thumbnail sidebar, so the “Select pages from the sidebar” row is omitted.
     @MainActor
     static func printImage(_ image: NSImage, jobTitle: String) {
+        let accessory = PreviewStylePrintAccessory()
+        let view = PreviewStylePrintView(image: image, accessory: accessory)
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
-        info.horizontalPagination = .fit
-        info.verticalPagination = .fit
+        info.horizontalPagination = .clip
+        info.verticalPagination = .clip
         info.isHorizontallyCentered = true
         info.isVerticallyCentered = true
-        info.leftMargin = 36
-        info.rightMargin = 36
-        info.topMargin = 36
-        info.bottomMargin = 36
+        info.leftMargin = 0
+        info.rightMargin = 0
+        info.topMargin = 0
+        info.bottomMargin = 0
+        let pixels = ImageLoader.pixelSize(of: image)
+        info.orientation = pixels.width >= pixels.height ? .landscape : .portrait
+        view.frame = NSRect(origin: .zero, size: info.paperSize)
 
-        let px = ImageLoader.pixelSize(of: image)
-        info.orientation = px.width >= px.height ? .landscape : .portrait
-
-        let page = info.imageablePageBounds.size
-        let view = ImagePrintView(image: image, fitIn: page)
         let operation = NSPrintOperation(view: view, printInfo: info)
         operation.jobTitle = jobTitle
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
+        var options = operation.printPanel.options
+        options.remove(.showsPrintSelection)
+        operation.printPanel.options = options
+        operation.printPanel.addAccessoryController(accessory)
         operation.run()
+    }
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    static func sourceProperties(for url: URL) -> [CFString: Any]? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+    }
+
+    /// EXIF / TIFF / DPI pulled from the original file (not the display bitmap).
+    struct SourceDetails {
+        var dpiX: Double?
+        var dpiY: Double?
+        var profile: String?
+        var make: String?
+        var model: String?
+        var lens: String?
+        var fNumber: Double?
+        var exposureTime: Double?
+        var iso: Int?
+        var focalLength: Double?
+        var captured: Date?
+    }
+
+    static func sourceDetails(for url: URL) -> SourceDetails? {
+        guard let props = sourceProperties(for: url) else { return nil }
+        var info = SourceDetails()
+        info.dpiX = doubleValue(props[kCGImagePropertyDPIWidth])
+        info.dpiY = doubleValue(props[kCGImagePropertyDPIHeight])
+        info.profile = props[kCGImagePropertyProfileName] as? String
+        if let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            info.make = tiff[kCGImagePropertyTIFFMake] as? String
+            info.model = tiff[kCGImagePropertyTIFFModel] as? String
+        }
+        if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            info.lens = exif["LensModel" as CFString] as? String
+            info.fNumber = doubleValue(exif[kCGImagePropertyExifFNumber])
+            info.exposureTime = doubleValue(exif[kCGImagePropertyExifExposureTime])
+            info.focalLength = doubleValue(exif[kCGImagePropertyExifFocalLength])
+            if let isoList = exif[kCGImagePropertyExifISOSpeedRatings] as? [Any], let first = isoList.first {
+                info.iso = intValue(first)
+            }
+            if let raw = exif[kCGImagePropertyExifDateTimeOriginal] as? String {
+                info.captured = parseEXIFDate(raw)
+            }
+        }
+        if info.captured == nil, let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+           let raw = tiff[kCGImagePropertyTIFFDateTime] as? String {
+            info.captured = parseEXIFDate(raw)
+        }
+        return info
+    }
+
+    private static func doubleValue(_ raw: Any?) -> Double? {
+        if let n = raw as? NSNumber { return n.doubleValue }
+        if let s = raw as? String { return Double(s) }
+        return nil
+    }
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        if let n = raw as? NSNumber { return n.intValue }
+        if let s = raw as? String { return Int(s) }
+        return nil
+    }
+
+    private static func parseEXIFDate(_ raw: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return formatter.date(from: raw)
+    }
+
+    private static func applyRemoveBackground(to image: CGImage) -> CGImage? {
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        do {
+            try handler.perform([request])
+            guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return nil }
+            let buffer = try observation.generateScaledMaskForImage(forInstances: observation.allInstances, from: handler)
+            let mask = CIImage(cvPixelBuffer: buffer)
+            let color = CIImage(cgImage: image)
+            let cutout = color.applyingFilter("CIBlendWithMask", parameters: [kCIInputMaskImageKey: mask])
+            return ciContext.createCGImage(cutout, from: color.extent)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func applyCrop(_ frac: CGRect, to image: CGImage) -> CGImage? {
+        let normalized = frac.standardized
+        guard normalized.width > 0.002, normalized.height > 0.002 else { return image }
+        let w = CGFloat(image.width)
+        let h = CGFloat(image.height)
+        let pixel = CGRect(
+            x: normalized.minX * w,
+            y: (1 - normalized.maxY) * h,
+            width: normalized.width * w,
+            height: normalized.height * h
+        ).integral
+        guard pixel.width >= 1, pixel.height >= 1 else { return image }
+        return image.cropping(to: pixel) ?? image
+    }
+
+    private static func applyResize(to image: CGImage, width: Int, height: Int) -> CGImage? {
+        let w = max(1, width)
+        let h = max(1, height)
+        guard let ctx = makeContext(width: w, height: h, matching: image) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
+    }
+
+    private static func applyColor(_ adjust: ColorAdjust, to image: CGImage) -> CGImage? {
+        guard !adjust.isIdentity else { return image }
+        var current = CIImage(cgImage: image)
+        if adjust.autoLevels {
+            for filter in current.autoAdjustmentFilters(options: [.enhance: true]) {
+                filter.setValue(current, forKey: kCIInputImageKey)
+                if let out = filter.outputImage { current = out }
+            }
+        }
+        if abs(adjust.exposure) > 0.0001, let filter = CIFilter(name: "CIExposureAdjust") {
+            filter.setValue(current, forKey: kCIInputImageKey)
+            filter.setValue(adjust.exposure, forKey: kCIInputEVKey)
+            if let out = filter.outputImage { current = out }
+        }
+        if abs(adjust.contrast - 1) > 0.0001 || abs(adjust.saturation - 1) > 0.0001 || abs(adjust.brightness) > 0.0001,
+           let filter = CIFilter(name: "CIColorControls") {
+            filter.setValue(current, forKey: kCIInputImageKey)
+            filter.setValue(adjust.contrast, forKey: kCIInputContrastKey)
+            filter.setValue(adjust.saturation, forKey: kCIInputSaturationKey)
+            filter.setValue(adjust.brightness, forKey: kCIInputBrightnessKey)
+            if let out = filter.outputImage { current = out }
+        }
+        if abs(adjust.highlights - 1) > 0.0001 || abs(adjust.shadows) > 0.0001,
+           let filter = CIFilter(name: "CIHighlightShadowAdjust") {
+            filter.setValue(current, forKey: kCIInputImageKey)
+            filter.setValue(adjust.highlights, forKey: "inputHighlightAmount")
+            filter.setValue(adjust.shadows, forKey: "inputShadowAmount")
+            if let out = filter.outputImage { current = out }
+        }
+        if abs(adjust.temperature) > 0.0001 || abs(adjust.tint) > 0.0001,
+           let filter = CIFilter(name: "CITemperatureAndTint") {
+            filter.setValue(current, forKey: kCIInputImageKey)
+            filter.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+            filter.setValue(
+                CIVector(x: 6500 - adjust.temperature * 1800, y: adjust.tint * 80),
+                forKey: "inputTargetNeutral"
+            )
+            if let out = filter.outputImage { current = out }
+        }
+        if adjust.sepia > 0.0001, let filter = CIFilter(name: "CISepiaTone") {
+            filter.setValue(current, forKey: kCIInputImageKey)
+            filter.setValue(adjust.sepia, forKey: kCIInputIntensityKey)
+            if let out = filter.outputImage { current = out }
+        }
+        if adjust.sharpness > 0.0001, let filter = CIFilter(name: "CISharpenLuminance") {
+            filter.setValue(current, forKey: kCIInputImageKey)
+            filter.setValue(adjust.sharpness, forKey: kCIInputSharpnessKey)
+            if let out = filter.outputImage { current = out }
+        }
+        let extent = current.extent.integral
+        return ciContext.createCGImage(current, from: extent) ?? image
     }
 
     private static func makeContext(width: Int, height: Int, matching image: CGImage) -> CGContext? {
@@ -216,39 +430,268 @@ enum ImageEditing {
     }
 }
 
-/// One page: the image scaled to fit the printable area.
-final class ImagePrintView: NSView {
-    private let image: NSImage
+/// Preview’s print-panel section: Auto Rotate, Scale to Fit, copies per page.
+final class PreviewStylePrintAccessory: NSViewController, NSPrintPanelAccessorizing {
+    @objc dynamic var autoRotate = true
+    @objc dynamic var scaleToFit = true
+    @objc dynamic var fillPaper = false
+    @objc dynamic var scalePercent = 100.0
+    @objc dynamic var copiesPerPage = 1
 
-    init(image: NSImage, fitIn page: NSSize) {
+    private let entireButton = NSButton()
+    private let fillButton = NSButton()
+    private let percentField = NSTextField()
+    private let percentLabel = NSTextField(labelWithString: "%")
+    private let scaleCaption = NSTextField(labelWithString: "")
+
+    private var chinese: Bool { LanguageManager.shared.resolved == .chineseSimplified }
+
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        title = chinese ? "预览" : "Preview"
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        // The print panel sizes this section from the view's frame, not Auto Layout.
+        // A zero frame piles every control on the same line.
+        let width: CGFloat = 360
+        let rowHeight: CGFloat = 24
+        let gap: CGFloat = 8
+        let rows = 6
+        let height = gap + CGFloat(rows) * (rowHeight + gap)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
+        let rotate = NSButton(checkboxWithTitle: chinese ? "自动旋转" : "Auto Rotate", target: self, action: #selector(toggleRotate(_:)))
+        rotate.state = .on
+        let fit = NSButton(checkboxWithTitle: chinese ? "缩放以适合" : "Scale to Fit", target: self, action: #selector(toggleFit(_:)))
+        fit.state = .on
+
+        entireButton.setButtonType(.radio)
+        entireButton.title = chinese ? "打印整个图像" : "Print Entire Image"
+        entireButton.state = .on
+        entireButton.target = self
+        entireButton.action = #selector(chooseMode(_:))
+        entireButton.tag = 0
+
+        fillButton.setButtonType(.radio)
+        fillButton.title = chinese ? "充满整页" : "Fill Entire Paper"
+        fillButton.target = self
+        fillButton.action = #selector(chooseMode(_:))
+        fillButton.tag = 1
+
+        scaleCaption.stringValue = chinese ? "缩放" : "Scale"
+        scaleCaption.isBezeled = false
+        scaleCaption.drawsBackground = false
+        scaleCaption.isEditable = false
+        percentField.stringValue = "100"
+        percentField.target = self
+        percentField.action = #selector(percentChanged(_:))
+        percentField.isEditable = true
+        percentField.alignment = .right
+        let formatter = NumberFormatter()
+        formatter.minimum = 1
+        formatter.maximum = 1000
+        formatter.allowsFloats = false
+        percentField.formatter = formatter
+
+        let copiesPopup = NSPopUpButton()
+        for count in [1, 2, 4, 6, 9, 16] {
+            copiesPopup.addItem(withTitle: "\(count)")
+        }
+        copiesPopup.target = self
+        copiesPopup.action = #selector(copiesChanged(_:))
+        let copiesCaption = NSTextField(labelWithString: chinese ? "每页份数" : "Copies per Page")
+
+        var y = height - gap - rowHeight
+        func row(_ item: NSView, x: CGFloat, itemWidth: CGFloat) {
+            item.frame = NSRect(x: x, y: y, width: itemWidth, height: rowHeight)
+            item.autoresizingMask = [.maxXMargin, .minYMargin]
+            container.addSubview(item)
+        }
+        func nextRow() { y -= rowHeight + gap }
+
+        row(rotate, x: 8, itemWidth: width - 16)
+        nextRow()
+        row(fit, x: 8, itemWidth: width - 16)
+        nextRow()
+        row(entireButton, x: 28, itemWidth: width - 36)
+        nextRow()
+        row(fillButton, x: 28, itemWidth: width - 36)
+        nextRow()
+        row(scaleCaption, x: 8, itemWidth: 48)
+        percentField.frame = NSRect(x: 64, y: y, width: 64, height: rowHeight)
+        percentField.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(percentField)
+        percentLabel.frame = NSRect(x: 132, y: y, width: 24, height: rowHeight)
+        percentLabel.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(percentLabel)
+        nextRow()
+        row(copiesCaption, x: 8, itemWidth: 88)
+        copiesPopup.frame = NSRect(x: 100, y: y, width: 72, height: rowHeight)
+        copiesPopup.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(copiesPopup)
+
+        view = container
+        preferredContentSize = container.frame.size
+        updateEnabledState()
+    }
+
+    func keyPathsForValuesAffectingPreview() -> Set<String> {
+        ["autoRotate", "scaleToFit", "fillPaper", "scalePercent", "copiesPerPage"]
+    }
+
+    func localizedSummaryItems() -> [[NSPrintPanel.AccessorySummaryKey: String]] {
+        let description: String
+        if scaleToFit {
+            description = fillPaper
+                ? (chinese ? "充满整页" : "Fill Entire Paper")
+                : (chinese ? "打印整个图像" : "Print Entire Image")
+        } else {
+            description = "\(Int(scalePercent))%"
+        }
+        return [[
+            .itemName: chinese ? "缩放" : "Scale",
+            .itemDescription: description,
+        ]]
+    }
+
+    @objc private func toggleRotate(_ sender: NSButton) {
+        autoRotate = sender.state == .on
+    }
+
+    @objc private func toggleFit(_ sender: NSButton) {
+        scaleToFit = sender.state == .on
+        updateEnabledState()
+    }
+
+    @objc private func chooseMode(_ sender: NSButton) {
+        fillPaper = sender.tag == 1
+        entireButton.state = fillPaper ? .off : .on
+        fillButton.state = fillPaper ? .on : .off
+    }
+
+    @objc private func percentChanged(_ sender: NSTextField) {
+        scalePercent = sender.doubleValue > 0 ? sender.doubleValue : 100
+    }
+
+    @objc private func copiesChanged(_ sender: NSPopUpButton) {
+        copiesPerPage = Int(sender.titleOfSelectedItem ?? "1") ?? 1
+    }
+
+    private func updateEnabledState() {
+        entireButton.isEnabled = scaleToFit
+        fillButton.isEnabled = scaleToFit
+        percentField.isEnabled = !scaleToFit
+        scaleCaption.textColor = scaleToFit ? .disabledControlTextColor : .labelColor
+    }
+}
+
+/// One sheet. Scaling follows the Preview accessory so the left preview updates with it.
+final class PreviewStylePrintView: NSView {
+    let image: NSImage
+    let accessory: PreviewStylePrintAccessory
+
+    init(image: NSImage, accessory: PreviewStylePrintAccessory) {
         self.image = image
-        let source = ImageLoader.pointSize(of: image)
-        let fitted = Self.aspectFit(source, in: page)
-        super.init(frame: NSRect(origin: .zero, size: fitted))
+        self.accessory = accessory
+        super.init(frame: .zero)
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { nil }
 
     override var isOpaque: Bool { true }
 
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.setFill()
-        dirtyRect.fill()
-        image.draw(
-            in: bounds,
-            from: NSRect(origin: .zero, size: image.size),
-            operation: .copy,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high]
-        )
+    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        range.pointee = NSRange(location: 1, length: 1)
+        return true
     }
 
-    private static func aspectFit(_ size: NSSize, in bounds: NSSize) -> NSSize {
-        guard size.width > 0, size.height > 0, bounds.width > 1, bounds.height > 1 else { return bounds }
-        let scale = min(bounds.width / size.width, bounds.height / size.height)
-        return NSSize(width: size.width * scale, height: size.height * scale)
+    override func rectForPage(_ page: Int) -> NSRect { bounds }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+        let count = max(1, accessory.copiesPerPage)
+        for cell in Self.cells(in: bounds, count: count) {
+            drawImage(in: cell)
+        }
+    }
+
+    private func drawImage(in cell: NSRect) {
+        let pixels = ImageLoader.pixelSize(of: image)
+        let pixelSize = NSSize(width: max(pixels.width, 1), height: max(pixels.height, 1))
+        let imageLandscape = pixelSize.width >= pixelSize.height
+        let cellLandscape = cell.width >= cell.height
+        let rotate = accessory.autoRotate && imageLandscape != cellLandscape
+        let fitting = rotate
+            ? NSSize(width: pixelSize.height, height: pixelSize.width)
+            : pixelSize
+
+        let dest: NSRect
+        if accessory.scaleToFit {
+            let scale = accessory.fillPaper
+                ? max(cell.width / fitting.width, cell.height / fitting.height)
+                : min(cell.width / fitting.width, cell.height / fitting.height)
+            let size = NSSize(width: fitting.width * scale, height: fitting.height * scale)
+            dest = NSRect(
+                x: cell.midX - size.width / 2,
+                y: cell.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+        } else {
+            let factor = max(accessory.scalePercent, 1) / 100
+            let drawn = NSSize(width: pixelSize.width * factor, height: pixelSize.height * factor)
+            let size = rotate ? NSSize(width: drawn.height, height: drawn.width) : drawn
+            dest = NSRect(
+                x: cell.midX - size.width / 2,
+                y: cell.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+        }
+
+        NSGraphicsContext.current?.saveGraphicsState()
+        NSBezierPath(rect: cell).addClip()
+        if rotate {
+            let transform = NSAffineTransform()
+            transform.translateX(by: dest.midX, yBy: dest.midY)
+            transform.rotate(byDegrees: 90)
+            transform.concat()
+            let rotated = NSRect(x: -dest.height / 2, y: -dest.width / 2, width: dest.height, height: dest.width)
+            image.draw(in: rotated, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        } else {
+            image.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        }
+        NSGraphicsContext.current?.restoreGraphicsState()
+    }
+
+    private static func cells(in paper: NSRect, count: Int) -> [NSRect] {
+        let (columns, rows): (Int, Int) = switch count {
+        case 2: (2, 1)
+        case 4: (2, 2)
+        case 6: (3, 2)
+        case 9: (3, 3)
+        case 16: (4, 4)
+        default: (1, 1)
+        }
+        let cellWidth = paper.width / CGFloat(columns)
+        let cellHeight = paper.height / CGFloat(rows)
+        var rects: [NSRect] = []
+        for index in 0..<min(count, columns * rows) {
+            let column = index % columns
+            let row = index / columns
+            let cell = NSRect(
+                x: paper.minX + CGFloat(column) * cellWidth,
+                y: paper.maxY - CGFloat(row + 1) * cellHeight,
+                width: cellWidth,
+                height: cellHeight
+            )
+            rects.append(cell.insetBy(dx: min(6, cellWidth / 20), dy: min(6, cellHeight / 20)))
+        }
+        return rects
     }
 }
+
