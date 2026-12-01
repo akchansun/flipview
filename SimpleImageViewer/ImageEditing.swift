@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import ImageIO
+import PDFKit
 import UniformTypeIdentifiers
 import Vision
 
@@ -210,24 +211,35 @@ enum ImageEditing {
         }
     }
 
+    /// Same print panel as Preview: one PDF page, scaled to fit the paper.
+    /// An `NSView` job leaves the system panel on “Select pages from the sidebar”
+    /// and does not reflow when paper size or orientation changes.
     @MainActor
     static func printImage(_ image: NSImage, jobTitle: String) {
+        let pixels = ImageLoader.pixelSize(of: image)
+        guard pixels.width > 1, pixels.height > 1, let cg = ImageLoader.cgImage(from: image) else { return }
+        // 1 pixel = 1 point (72 dpi), which is Preview’s fallback when a file has no DPI.
+        // Scale-to-fit then fills the selected paper, and 100% stays the pixel size.
+        let printImage = NSImage(cgImage: cg, size: NSSize(width: pixels.width, height: pixels.height))
+        guard let page = PDFPage(image: printImage) else { return }
+
+        let document = PDFDocument()
+        document.insert(page, at: 0)
+
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         info.horizontalPagination = .fit
         info.verticalPagination = .fit
         info.isHorizontallyCentered = true
         info.isVerticallyCentered = true
-        info.leftMargin = 36
-        info.rightMargin = 36
-        info.topMargin = 36
-        info.bottomMargin = 36
+        info.leftMargin = 0
+        info.rightMargin = 0
+        info.topMargin = 0
+        info.bottomMargin = 0
+        info.orientation = pixels.width >= pixels.height ? .landscape : .portrait
 
-        let px = ImageLoader.pixelSize(of: image)
-        info.orientation = px.width >= px.height ? .landscape : .portrait
-
-        let page = info.imageablePageBounds.size
-        let view = ImagePrintView(image: image, fitIn: page)
-        let operation = NSPrintOperation(view: view, printInfo: info)
+        guard let operation = document.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else {
+            return
+        }
         operation.jobTitle = jobTitle
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
@@ -423,39 +435,3 @@ enum ImageEditing {
     }
 }
 
-/// One page: the image scaled to fit the printable area.
-final class ImagePrintView: NSView {
-    private let image: NSImage
-
-    init(image: NSImage, fitIn page: NSSize) {
-        self.image = image
-        let source = ImageLoader.pointSize(of: image)
-        let fitted = Self.aspectFit(source, in: page)
-        super.init(frame: NSRect(origin: .zero, size: fitted))
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var isOpaque: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.setFill()
-        dirtyRect.fill()
-        image.draw(
-            in: bounds,
-            from: NSRect(origin: .zero, size: image.size),
-            operation: .copy,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high]
-        )
-    }
-
-    private static func aspectFit(_ size: NSSize, in bounds: NSSize) -> NSSize {
-        guard size.width > 0, size.height > 0, bounds.width > 1, bounds.height > 1 else { return bounds }
-        let scale = min(bounds.width / size.width, bounds.height / size.height)
-        return NSSize(width: size.width * scale, height: size.height * scale)
-    }
-}
