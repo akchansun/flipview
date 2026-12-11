@@ -21,6 +21,9 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
+          ## 0.6.19
+          - 修复存成 JPEG / HEIC 失败；失败时提示「无法存储」
+
           ## 0.6.18
           - 转换格式：PNG、TIFF、BMP、WebP 按原图像素无损写入；JPEG 与 HEIC 使用最高质量
           - 未编辑的图片再存成原格式时直接复制原文件，不再重新压缩

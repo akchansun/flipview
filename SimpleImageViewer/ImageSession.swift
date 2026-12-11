@@ -29,6 +29,7 @@ final class ImageSession: ObservableObject {
     @Published var currentIndex: Int = 0
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published var errorTitle: String?
     @Published var needsFolderPermission = false
     @Published var isSlideshow = false
     @Published var showDeleteConfirm = false
@@ -248,6 +249,7 @@ final class ImageSession: ObservableObject {
         cancelPrefetch()
         isLoading = true
         errorMessage = nil
+        errorTitle = nil
         // Keep previous image until the first new frame arrives to avoid a long blank spinner.
         let dir = directory
         Task.detached(priority: .userInitiated) {
@@ -378,6 +380,7 @@ final class ImageSession: ObservableObject {
         loadGeneration += 1
         let generation = loadGeneration
         errorMessage = nil
+        errorTitle = nil
         cancelPrefetch()
         clearEdits(keepingImage: false)
 
@@ -1005,6 +1008,7 @@ final class ImageSession: ObservableObject {
         do {
             try ImageEditing.saveFullResolution(from: source, ops: ops, markup: marks, to: destination, type: type)
         } catch {
+            errorTitle = LanguageManager.shared.t(.couldNotSave)
             errorMessage = LanguageManager.shared.format(
                 .couldNotSaveNamed,
                 destination.lastPathComponent

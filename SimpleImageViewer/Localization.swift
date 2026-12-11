@@ -131,6 +131,7 @@ enum L10n {
         case unsavedMessage
         case dontSave
         case couldNotSaveNamed
+        case couldNotSave
         case toolBrowse
         case toolPen
         case toolLine
@@ -376,6 +377,7 @@ enum L10n {
         .textBackground: "Text background",
         .dontSave: "Don’t Save",
         .couldNotSaveNamed: "Could not save “%@”.",
+        .couldNotSave: "Could Not Save",
         .noAppsToOpenWith: "No Applications",
         .aboutApp: "About Flip",
         .aboutCredits: "Free & open source (MIT)\nMade by Xixiangfeng Tech · Ankang\nwww.ak129.cn",
@@ -556,6 +558,7 @@ enum L10n {
         .textBackground: "文字背景",
         .dontSave: "不存储",
         .couldNotSaveNamed: "无法存储“%@”。",
+        .couldNotSave: "无法存储",
         .noAppsToOpenWith: "没有可用的应用程序",
         .aboutApp: "关于 Flip",
         .aboutCredits: "免费开源（MIT）\n安康喜相逢科技制作\nwww.ak129.cn",

@@ -224,9 +224,33 @@ enum ImageEditing {
             ]
         }
         if type.conforms(to: .jpeg) || type.identifier == "public.heic" || type.identifier == "public.heif" {
-            return [kCGImageDestinationLossyCompressionQuality: maximumLossyQuality]
+            return [kCGImageDestinationLossyCompressionQuality: NSNumber(value: 1.0)]
         }
         return [:]
+    }
+
+    /// JPEG and HEIC encoders reject alpha, float, and wide bit depths. Draw 1:1 into 8-bit RGB.
+    static func imageReadyToEncode(_ image: CGImage, type: UTType) -> CGImage {
+        let lossy = type.conforms(to: .jpeg) || type.identifier == "public.heic" || type.identifier == "public.heif"
+        guard lossy else { return image }
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return image }
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image }
+        ctx.interpolationQuality = .none
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage() ?? image
     }
 
     /// Reload the original file at full resolution, replay `ops` and markup, write atomically.
@@ -305,15 +329,11 @@ enum ImageEditing {
 
     static func write(_ image: CGImage, to url: URL, type: UTType) throws {
         let directory = url.deletingLastPathComponent()
-        let tmp = directory.appendingPathComponent(".\(url.lastPathComponent).flip-tmp-\(UUID().uuidString)")
-        let uti = type.identifier as CFString
-        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, uti, 1, nil) else {
-            throw ImageEditError.writeFailed
-        }
-
-        var props = destinationProperties(for: type)
-        CGImageDestinationAddImage(dest, image, props as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
+        let ext = url.pathExtension.isEmpty ? "img" : url.pathExtension
+        let tmp = directory.appendingPathComponent(".flip-\(UUID().uuidString).\(ext)")
+        let encoded = imageReadyToEncode(image, type: type)
+        guard finalize(encoded, to: tmp, type: type, properties: destinationProperties(for: type))
+                || finalize(encoded, to: tmp, type: type, properties: [:]) else {
             try? FileManager.default.removeItem(at: tmp)
             throw ImageEditError.writeFailed
         }
@@ -329,6 +349,16 @@ enum ImageEditing {
             try? fm.removeItem(at: tmp)
             throw error
         }
+    }
+
+    private static func finalize(_ image: CGImage, to url: URL, type: UTType, properties: [CFString: Any]) -> Bool {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        if CGImageDestinationFinalize(dest) { return true }
+        try? FileManager.default.removeItem(at: url)
+        return false
     }
 
     /// Print sheet matches Preview: system panel plus the Preview section
