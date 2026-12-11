@@ -49,17 +49,64 @@ enum ImageEditError: Error {
 }
 
 enum ImageEditing {
-    static let jpegQuality: CGFloat = 0.92
+    /// Highest ImageIO quality. Used only for JPEG and HEIC, which cannot be lossless.
+    static let maximumLossyQuality: CGFloat = 1.0
     /// Long enough for a letter-size page at ~300 dpi without decoding 50MP RAW-ish stills.
     static let printMaxPixelSize = 4096
 
-    static let exportTypes: [UTType] = {
-        var types: [UTType] = [.jpeg, .png, .tiff]
-        if let heic = UTType("public.heic") {
-            types.append(heic)
+    static let exportTypes: [UTType] = convertFormats.map(\.utType)
+
+    enum ConvertFormat: CaseIterable {
+        case png
+        case tiff
+        case bmp
+        case webp
+        case jpeg
+        case heic
+
+        /// Pixel values are stored without a second lossy compression.
+        var isLossless: Bool {
+            switch self {
+            case .png, .tiff, .bmp, .webp: return true
+            case .jpeg, .heic: return false
+            }
         }
-        return types
-    }()
+
+        var fileExtension: String {
+            switch self {
+            case .png: return "png"
+            case .tiff: return "tiff"
+            case .bmp: return "bmp"
+            case .webp: return "webp"
+            case .jpeg: return "jpg"
+            case .heic: return "heic"
+            }
+        }
+
+        var utType: UTType {
+            switch self {
+            case .png: return .png
+            case .tiff: return .tiff
+            case .bmp: return UTType("com.microsoft.bmp") ?? .bmp
+            case .webp: return .webP
+            case .jpeg: return .jpeg
+            case .heic: return UTType.heic
+            }
+        }
+
+        func menuTitle(chinese: Bool) -> String {
+            switch self {
+            case .png: return chinese ? "PNG（无损）" : "PNG (lossless)"
+            case .tiff: return chinese ? "TIFF（无损）" : "TIFF (lossless)"
+            case .bmp: return chinese ? "BMP（无损）" : "BMP (lossless)"
+            case .webp: return chinese ? "WebP（无损）" : "WebP (lossless)"
+            case .jpeg: return chinese ? "JPEG（最高质量）" : "JPEG (maximum quality)"
+            case .heic: return chinese ? "HEIC（最高质量）" : "HEIC (maximum quality)"
+            }
+        }
+    }
+
+    static let convertFormats: [ConvertFormat] = ConvertFormat.allCases
 
     static func apply(_ ops: [ImageOp], to image: NSImage) -> NSImage {
         guard !ops.isEmpty, var cg = ImageLoader.cgImage(from: image) else { return image }
@@ -140,7 +187,9 @@ enum ImageEditing {
         case "heic", "heif":
             return UTType("public.heic") ?? UTType("public.heif")
         case "bmp", "dib":
-            return UTType("com.microsoft.bmp") ?? .png
+            return UTType("com.microsoft.bmp") ?? .bmp
+        case "webp":
+            return .webP
         default:
             return nil
         }
@@ -150,11 +199,58 @@ enum ImageEditing {
         if type.conforms(to: .jpeg) { return .jpeg }
         if type.conforms(to: .png) { return .png }
         if type.conforms(to: .tiff) { return .tiff }
+        if type.conforms(to: .webP) { return .webP }
         if type.identifier == "public.heic" || type.identifier == "public.heif" {
-            return UTType("public.heic") ?? .jpeg
+            return .heic
         }
-        if type.identifier == "com.microsoft.bmp" { return type }
-        return .jpeg
+        if type.identifier == "com.microsoft.bmp" { return UTType("com.microsoft.bmp") ?? .bmp }
+        return .png
+    }
+
+    /// PNG, TIFF (LZW), BMP, and WebP are lossless. JPEG and HEIC stay at quality 1.0.
+    static func destinationProperties(for type: UTType) -> [CFString: Any] {
+        if type.conforms(to: .tiff) {
+            return [
+                kCGImagePropertyTIFFDictionary: [
+                    kCGImagePropertyTIFFCompression: 5
+                ]
+            ]
+        }
+        if type.conforms(to: .webP) {
+            return [
+                "{WebP}" as CFString: [
+                    "Lossless": true
+                ]
+            ]
+        }
+        if type.conforms(to: .jpeg) || type.identifier == "public.heic" || type.identifier == "public.heif" {
+            return [kCGImageDestinationLossyCompressionQuality: NSNumber(value: 1.0)]
+        }
+        return [:]
+    }
+
+    /// JPEG and HEIC encoders reject alpha, float, and wide bit depths. Draw 1:1 into 8-bit RGB.
+    static func imageReadyToEncode(_ image: CGImage, type: UTType) -> CGImage {
+        let lossy = type.conforms(to: .jpeg) || type.identifier == "public.heic" || type.identifier == "public.heif"
+        guard lossy else { return image }
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return image }
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image }
+        ctx.interpolationQuality = .none
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage() ?? image
     }
 
     /// Reload the original file at full resolution, replay `ops` and markup, write atomically.
@@ -165,8 +261,13 @@ enum ImageEditing {
         to destination: URL,
         type: UTType
     ) throws {
-        guard let loaded = loadOrientedFullResolution(from: source),
-              var cg = ImageLoader.cgImage(from: loaded) else {
+        if ops.isEmpty && markup.isEmpty && sameContainer(source, type: type) {
+            if source.standardizedFileURL.path != destination.standardizedFileURL.path {
+                try copyOriginalFile(from: source, to: destination)
+            }
+            return
+        }
+        guard var cg = loadFullCGImage(from: source) else {
             throw ImageEditError.loadFailed
         }
         for op in ops {
@@ -179,20 +280,60 @@ enum ImageEditing {
         try write(cg, to: destination, type: type)
     }
 
+    /// Full pixels, EXIF orientation applied, no screen-sized downsample.
+    static func loadFullCGImage(from url: URL) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldAllowFloat: true
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let width = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let height = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let longest = max(width, height, 1)
+        let oriented: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceShouldAllowFloat: true,
+            kCGImageSourceThumbnailMaxPixelSize: longest
+        ]
+        if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, oriented as CFDictionary),
+           max(image.width, image.height) >= longest {
+            return image
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, [
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceShouldAllowFloat: true
+        ] as CFDictionary)
+    }
+
+    static func sameContainer(_ source: URL, type: UTType) -> Bool {
+        guard let existing = writableType(for: source) else { return false }
+        return normalizedWriteType(existing).identifier == normalizedWriteType(type).identifier
+    }
+
+    static func copyOriginalFile(from source: URL, to destination: URL) throws {
+        if source.standardizedFileURL.path == destination.standardizedFileURL.path { return }
+        let tmp = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).flip-tmp-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: source, to: tmp)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: tmp)
+        } else {
+            try FileManager.default.moveItem(at: tmp, to: destination)
+        }
+    }
+
     static func write(_ image: CGImage, to url: URL, type: UTType) throws {
         let directory = url.deletingLastPathComponent()
-        let tmp = directory.appendingPathComponent(".\(url.lastPathComponent).flip-tmp-\(UUID().uuidString)")
-        let uti = type.identifier as CFString
-        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, uti, 1, nil) else {
-            throw ImageEditError.writeFailed
-        }
-
-        var props: [CFString: Any] = [:]
-        if type.conforms(to: .jpeg) || type.identifier == "public.heic" || type.identifier == "public.heif" {
-            props[kCGImageDestinationLossyCompressionQuality] = jpegQuality
-        }
-        CGImageDestinationAddImage(dest, image, props as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
+        let ext = url.pathExtension.isEmpty ? "img" : url.pathExtension
+        let tmp = directory.appendingPathComponent(".flip-\(UUID().uuidString).\(ext)")
+        let encoded = imageReadyToEncode(image, type: type)
+        guard finalize(encoded, to: tmp, type: type, properties: destinationProperties(for: type))
+                || finalize(encoded, to: tmp, type: type, properties: [:]) else {
             try? FileManager.default.removeItem(at: tmp)
             throw ImageEditError.writeFailed
         }
@@ -208,6 +349,16 @@ enum ImageEditing {
             try? fm.removeItem(at: tmp)
             throw error
         }
+    }
+
+    private static func finalize(_ image: CGImage, to url: URL, type: UTType, properties: [CFString: Any]) -> Bool {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        if CGImageDestinationFinalize(dest) { return true }
+        try? FileManager.default.removeItem(at: url)
+        return false
     }
 
     /// Print sheet matches Preview: system panel plus the Preview section

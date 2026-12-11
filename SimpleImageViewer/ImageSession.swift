@@ -29,6 +29,7 @@ final class ImageSession: ObservableObject {
     @Published var currentIndex: Int = 0
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published var errorTitle: String?
     @Published var needsFolderPermission = false
     @Published var isSlideshow = false
     @Published var showDeleteConfirm = false
@@ -248,6 +249,7 @@ final class ImageSession: ObservableObject {
         cancelPrefetch()
         isLoading = true
         errorMessage = nil
+        errorTitle = nil
         // Keep previous image until the first new frame arrives to avoid a long blank spinner.
         let dir = directory
         Task.detached(priority: .userInitiated) {
@@ -378,6 +380,7 @@ final class ImageSession: ObservableObject {
         loadGeneration += 1
         let generation = loadGeneration
         errorMessage = nil
+        errorTitle = nil
         cancelPrefetch()
         clearEdits(keepingImage: false)
 
@@ -901,6 +904,50 @@ final class ImageSession: ObservableObject {
         _ = writeEdited(from: url, to: dest, type: type, reopenIfMoved: true)
     }
 
+    func convertFormat() {
+        guard currentImage != nil, let url = currentURL else { return }
+        let lang = LanguageManager.shared
+        let chinese = lang.resolved == .chineseSimplified
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        for format in ImageEditing.convertFormats {
+            popup.addItem(withTitle: format.menuTitle(chinese: chinese))
+        }
+        if let current = ImageEditing.writableType(for: url),
+           let index = ImageEditing.convertFormats.firstIndex(where: {
+               $0.utType.identifier == ImageEditing.normalizedWriteType(current).identifier
+           }) {
+            popup.selectItem(at: index)
+        } else if let png = ImageEditing.convertFormats.firstIndex(where: { $0 == .png }) {
+            popup.selectItem(at: png)
+        }
+
+        let alert = NSAlert()
+        alert.messageText = lang.t(.convertFormat)
+        alert.informativeText = lang.t(.convertFormatMessage)
+        alert.accessoryView = popup
+        alert.addButton(withTitle: lang.t(.convertAction))
+        alert.addButton(withTitle: lang.t(.cancel))
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let index = popup.indexOfSelectedItem
+        guard ImageEditing.convertFormats.indices.contains(index) else { return }
+        let format = ImageEditing.convertFormats[index]
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format.utType]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.directoryURL = url.deletingLastPathComponent()
+        panel.nameFieldStringValue = url.deletingPathExtension().lastPathComponent + "." + format.fileExtension
+        panel.title = lang.t(.convertFormat)
+        panel.prompt = lang.t(.convertAction)
+        panel.message = lang.t(.convertFormatMessage)
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        folderAccess.retain(dest)
+        let type = ImageEditing.normalizedWriteType(format.utType)
+        _ = writeEdited(from: url, to: dest, type: type, reopenIfMoved: false)
+    }
+
     func printCurrent() {
         guard let url = currentURL, let preview = currentImage else { return }
         let ops = pendingOps
@@ -961,6 +1008,7 @@ final class ImageSession: ObservableObject {
         do {
             try ImageEditing.saveFullResolution(from: source, ops: ops, markup: marks, to: destination, type: type)
         } catch {
+            errorTitle = LanguageManager.shared.t(.couldNotSave)
             errorMessage = LanguageManager.shared.format(
                 .couldNotSaveNamed,
                 destination.lastPathComponent

@@ -61,13 +61,16 @@ struct ContentView: View {
             }
         }
         .alert(
-            language.t(.couldNotOpenImage),
+            session.errorTitle ?? language.t(.couldNotOpenImage),
             isPresented: Binding(
                 get: { session.errorMessage != nil && session.currentImage != nil },
-                set: { if !$0 { session.errorMessage = nil } }
+                set: { if !$0 { session.errorMessage = nil; session.errorTitle = nil } }
             )
         ) {
-            Button(language.t(.ok), role: .cancel) { session.errorMessage = nil }
+            Button(language.t(.ok), role: .cancel) {
+                session.errorMessage = nil
+                session.errorTitle = nil
+            }
         } message: {
             Text(session.errorMessage ?? "")
         }
@@ -101,6 +104,7 @@ struct ContentView: View {
                     onCopyImage: { session.copyImage() },
                     onSave: { session.saveInPlace() },
                     onSaveAs: { session.saveAs() },
+                    onConvert: { session.convertFormat() },
                     onPrint: { session.printCurrent() },
                     onUndoEdit: { session.undoLastEdit() },
                     isDirty: session.isDirty,

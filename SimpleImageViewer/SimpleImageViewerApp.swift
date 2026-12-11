@@ -91,6 +91,12 @@ private struct FlipFileCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(!session.hasImage)
+
+            Button(language.t(.convertFormatEllipsis)) {
+                session.convertFormat()
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(!session.hasImage)
         }
 
         CommandGroup(replacing: .printItem) {

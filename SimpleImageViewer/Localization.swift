@@ -120,6 +120,10 @@ enum L10n {
         case saveAs
         case saveAsEllipsis
         case saveAsMessage
+        case convertFormat
+        case convertFormatEllipsis
+        case convertFormatMessage
+        case convertAction
         case printEllipsis
         case editedSuffix
         case unsavedTitle
@@ -127,6 +131,7 @@ enum L10n {
         case unsavedMessage
         case dontSave
         case couldNotSaveNamed
+        case couldNotSave
         case toolBrowse
         case toolPen
         case toolLine
@@ -290,7 +295,11 @@ enum L10n {
         .save: "Save",
         .saveAs: "Save As",
         .saveAsEllipsis: "Save As…",
-        .saveAsMessage: "JPEG, PNG, TIFF, or HEIC. Saved at the original file’s resolution.",
+        .saveAsMessage: "PNG, TIFF, BMP, and WebP keep every pixel. JPEG and HEIC are saved at maximum quality.",
+        .convertFormat: "Convert Format",
+        .convertFormatEllipsis: "Convert Format…",
+        .convertFormatMessage: "PNG, TIFF, BMP, and WebP are written losslessly at the original pixel size. JPEG and HEIC use maximum quality (1.0). An unedited picture saved as its current format is copied and not recompressed.",
+        .convertAction: "Convert",
         .printEllipsis: "Print…",
         .editedSuffix: "(Edited)",
         .unsavedTitle: "Save changes to this image?",
@@ -368,6 +377,7 @@ enum L10n {
         .textBackground: "Text background",
         .dontSave: "Don’t Save",
         .couldNotSaveNamed: "Could not save “%@”.",
+        .couldNotSave: "Could Not Save",
         .noAppsToOpenWith: "No Applications",
         .aboutApp: "About Flip",
         .aboutCredits: "Free & open source (MIT)\nMade by Xixiangfeng Tech · Ankang\nwww.ak129.cn",
@@ -466,7 +476,11 @@ enum L10n {
         .save: "存储",
         .saveAs: "存储为",
         .saveAsEllipsis: "存储为…",
-        .saveAsMessage: "可存为 JPEG、PNG、TIFF 或 HEIC。按原图分辨率写入，不会用屏幕预览图覆盖。",
+        .saveAsMessage: "PNG、TIFF、BMP、WebP 按原图像素无损写入。JPEG 与 HEIC 使用最高质量。",
+        .convertFormat: "转换格式",
+        .convertFormatEllipsis: "转换格式…",
+        .convertFormatMessage: "PNG、TIFF、BMP、WebP 按原图像素无损保存。JPEG 与 HEIC 使用最高质量（1.0）。图片没有改过、又存成原来的格式时，直接复制原文件，不再压缩。",
+        .convertAction: "转换",
         .printEllipsis: "打印…",
         .editedSuffix: "（已编辑）",
         .unsavedTitle: "存储对此图片的更改？",
@@ -544,6 +558,7 @@ enum L10n {
         .textBackground: "文字背景",
         .dontSave: "不存储",
         .couldNotSaveNamed: "无法存储“%@”。",
+        .couldNotSave: "无法存储",
         .noAppsToOpenWith: "没有可用的应用程序",
         .aboutApp: "关于 Flip",
         .aboutCredits: "免费开源（MIT）\n安康喜相逢科技制作\nwww.ak129.cn",
