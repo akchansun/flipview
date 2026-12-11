@@ -350,6 +350,9 @@ struct ViewerToolbarBar: View {
             iconButton("square.and.arrow.up", key: .saveAsEllipsis) {
                 session.saveAs()
             }
+            iconButton("arrow.triangle.2.circlepath", key: .convertFormatEllipsis) {
+                session.convertFormat()
+            }
             iconButton("printer", key: .printEllipsis) {
                 session.printCurrent()
             }

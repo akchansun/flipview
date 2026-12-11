@@ -21,6 +21,7 @@ struct ZoomableImageView: NSViewRepresentable {
     var onCopyImage: () -> Void
     var onSave: () -> Void
     var onSaveAs: () -> Void
+    var onConvert: () -> Void
     var onPrint: () -> Void
     var onUndoEdit: () -> Void
     var isDirty: Bool = false
@@ -99,6 +100,7 @@ struct ZoomableImageView: NSViewRepresentable {
         host.overlay.onCopyImage = onCopyImage
         host.overlay.onSave = onSave
         host.overlay.onSaveAs = onSaveAs
+        host.overlay.onConvert = onConvert
         host.overlay.onPrint = onPrint
         host.overlay.onUndoEdit = onUndoEdit
         host.overlay.isDirty = isDirty
@@ -261,6 +263,7 @@ final class PageHitOverlay: NSView {
     var onCopyImage: (() -> Void)?
     var onSave: (() -> Void)?
     var onSaveAs: (() -> Void)?
+    var onConvert: (() -> Void)?
     var onPrint: (() -> Void)?
     var onUndoEdit: (() -> Void)?
     var isDirty = false
@@ -1203,6 +1206,8 @@ final class PageHitOverlay: NSView {
         save.isEnabled = hasFile && isDirty
         let saveAs = menu.addItem(withTitle: lang.t(.saveAsEllipsis), action: #selector(menuSaveAs), keyEquivalent: "")
         saveAs.isEnabled = hasFile
+        let convert = menu.addItem(withTitle: lang.t(.convertFormatEllipsis), action: #selector(menuConvert), keyEquivalent: "")
+        convert.isEnabled = hasFile
         let printItem = menu.addItem(withTitle: lang.t(.printEllipsis), action: #selector(menuPrint), keyEquivalent: "")
         printItem.isEnabled = hasFile
         menu.addItem(.separator())
@@ -1274,6 +1279,7 @@ final class PageHitOverlay: NSView {
     @objc private func menuUndoEdit() { onUndoEdit?() }
     @objc private func menuSave() { onSave?() }
     @objc private func menuSaveAs() { onSaveAs?() }
+    @objc private func menuConvert() { onConvert?() }
     @objc private func menuPrint() { onPrint?() }
     @objc private func menuPrevious() { onNavigate?(.previous) }
     @objc private func menuNext() { onNavigate?(.next) }

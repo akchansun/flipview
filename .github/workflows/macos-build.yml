@@ -1,0 +1,20 @@
+name: macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/image-format-convert-8e94
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package Flip.app
+        run: bash scripts/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flip-macos
+          path: Flip-*.zip
+          if-no-files-found: error

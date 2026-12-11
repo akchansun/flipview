@@ -101,6 +101,7 @@ struct ContentView: View {
                     onCopyImage: { session.copyImage() },
                     onSave: { session.saveInPlace() },
                     onSaveAs: { session.saveAs() },
+                    onConvert: { session.convertFormat() },
                     onPrint: { session.printCurrent() },
                     onUndoEdit: { session.undoLastEdit() },
                     isDirty: session.isDirty,
